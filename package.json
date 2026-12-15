@@ -1,6 +1,6 @@
 {
   "name": "lovelace-deye-inverter-card",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "Home Assistant Lovelace card for Deye/Sunsynk inverters connected through the Sunsynk/Deye Inverter add-on",
   "type": "module",
   "license": "MIT",

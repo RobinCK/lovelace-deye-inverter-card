@@ -25,9 +25,18 @@ import {
   MS_PER_HOUR,
   positionIn,
   solarWindow,
+  timeAt,
   type TimeWindow,
 } from '../utils/time';
 import { themeTokens } from '../card/styles';
+import {
+  ChartHoverController,
+  chartTip,
+  crosshair,
+  hoverHit,
+  tipTime,
+  type TipRow,
+} from './crosshair';
 import {
   axisTicks,
   chartStatus,
@@ -94,6 +103,7 @@ export class DeyeSolarPopupBody extends LitElement {
 
   @state() private accessor isLoading = true;
 
+  private readonly hover = new ChartHoverController(this);
   private loadedKey = '';
 
   protected override willUpdate(changed: PropertyValues): void {
@@ -124,7 +134,10 @@ export class DeyeSolarPopupBody extends LitElement {
         <div class="section-head">
           <h3>${RANGES.find((option) => option.id === this.range)?.label}</h3>
           ${members.length > 1 ? members.map((member, index) => this.renderLegend(member, index)) : nothing}
-          ${rangeToggle(RANGES, this.range, (range) => (this.range = range))}
+          ${rangeToggle(RANGES, this.range, (range) => {
+            this.range = range;
+            this.hover.reset();
+          })}
         </div>
         ${this.renderChart(this.panel, locale)}
       </section>
@@ -256,49 +269,95 @@ export class DeyeSolarPopupBody extends LitElement {
     const xNow = positionIn(window, now) * WIDTH;
     const ticks = axisTicks(window, isToday ? TODAY_TICK_HOURS : WEEK_TICK_HOURS, locale);
     const totalPoints = toPoints(total);
+    const hit = hoverHit(total, this.hover.ratio, WIDTH, toY);
 
-    return html`<svg
-        class="chart"
-        viewBox="0 0 ${WIDTH} ${HEIGHT}"
-        role="img"
-        aria-label="Solar production"
+    return html`<div
+        class="chart-frame"
+        @pointermove=${this.hover.move}
+        @pointerdown=${this.hover.move}
+        @pointerleave=${this.hover.leave}
       >
-        ${Array.from({ length: DIVISIONS + 1 }, (_, index) => {
-          const y = TOP + ((BASE - TOP) / DIVISIONS) * index;
-          const value = scale.max - scale.step * index;
+        <svg
+          class="chart"
+          viewBox="0 0 ${WIDTH} ${HEIGHT}"
+          role="img"
+          aria-label="Solar production"
+        >
+          ${Array.from({ length: DIVISIONS + 1 }, (_, index) => {
+            const y = TOP + ((BASE - TOP) / DIVISIONS) * index;
+            const value = scale.max - scale.step * index;
 
-          return svg`<line class=${index === DIVISIONS ? 'base-line' : 'grid-line'} x1="0" y1=${y} x2=${WIDTH} y2=${y}></line>
+            return svg`<line class=${index === DIVISIONS ? 'base-line' : 'grid-line'} x1="0" y1=${y} x2=${WIDTH} y2=${y}></line>
             ${index < DIVISIONS ? svg`<text x=${WIDTH - 4} y=${y + 12} text-anchor="end">${formatNumber(value, 0, locale)}${index === 0 ? ' kW' : ''}</text>` : nothing}`;
-        })}
-        ${[...layers].reverse().map((layer, reversedIndex) => {
-          const index = layers.length - 1 - reversedIndex;
-          const opacity = LAYER_OPACITY[Math.min(index, LAYER_OPACITY.length - 1)];
+          })}
+          ${[...layers].reverse().map((layer, reversedIndex) => {
+            const index = layers.length - 1 - reversedIndex;
+            const opacity = LAYER_OPACITY[Math.min(index, LAYER_OPACITY.length - 1)];
 
-          return svg`<path d=${areaPath(toPoints(layer), BASE, TOP)} style=${`fill: color-mix(in srgb, var(--deye-solar-color) ${opacity}, transparent)`}></path>`;
-        })}
-        ${layers
-          .slice(0, -1)
-          .map(
-            (layer) =>
-              svg`<path d=${smoothPath(toPoints(layer), TOP, BASE)} fill="none" stroke-width="1" style="stroke: color-mix(in srgb, var(--deye-solar-color) 70%, transparent)"></path>`,
-          )}
-        <path
-          d=${smoothPath(totalPoints, TOP, BASE)}
-          fill="none"
-          stroke-width="2"
-          stroke-linejoin="round"
-          stroke-linecap="round"
-          style="stroke: var(--deye-solar-color)"
-        ></path>
-        ${
-          isToday && now > window.start && now < window.end
-            ? svg`<line x1=${xNow} y1=${TOP} x2=${xNow} y2=${BASE} stroke-dasharray="2 3" style="stroke: color-mix(in srgb, var(--primary-text-color) 35%, transparent)"></line>
+            return svg`<path d=${areaPath(toPoints(layer), BASE, TOP)} style=${`fill: color-mix(in srgb, var(--deye-solar-color) ${opacity}, transparent)`}></path>`;
+          })}
+          ${layers
+            .slice(0, -1)
+            .map(
+              (layer) =>
+                svg`<path d=${smoothPath(toPoints(layer), TOP, BASE)} fill="none" stroke-width="1" style="stroke: color-mix(in srgb, var(--deye-solar-color) 70%, transparent)"></path>`,
+            )}
+          <path
+            d=${smoothPath(totalPoints, TOP, BASE)}
+            fill="none"
+            stroke-width="2"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+            style="stroke: var(--deye-solar-color)"
+          ></path>
+          ${
+            isToday && now > window.start && now < window.end
+              ? svg`<line x1=${xNow} y1=${TOP} x2=${xNow} y2=${BASE} stroke-dasharray="2 3" style="stroke: color-mix(in srgb, var(--primary-text-color) 35%, transparent)"></line>
             <circle cx=${xNow} cy=${toY(live ?? 0)} r="4.5" stroke-width="2.5" style="fill: var(--deye-solar-color); stroke: var(--ha-card-background, var(--card-background-color))"></circle>
             <text x=${xNow + 6} y=${TOP + 10}>now</text>`
+              : nothing
+          }
+          ${hit ? crosshair(hit.point, { baseY: BASE, axisX: WIDTH }, 'var(--deye-solar-color)') : nothing}
+        </svg>
+        ${
+          hit
+            ? chartTip(
+                hit.point.x / WIDTH,
+                tipTime(timeAt(window, hit.index / total.length), !isToday, locale),
+                this.tipRows(panel, layers, hit.index, locale),
+              )
             : nothing
         }
-      </svg>
+      </div>
       ${timeAxis(ticks, !isToday)}`;
+  }
+
+  private tipRows(
+    panel: PanelModel,
+    layers: readonly Series[],
+    index: number,
+    locale: FormatLocale,
+  ): TipRow[] {
+    const members = orderedMembers(panel);
+    const total = layers.at(-1)?.[index];
+    const kw = (value: number | undefined): string => `${formatNumber(value, 2, locale)} kW`;
+
+    if (members.length < 2) {
+      return [{ label: 'Power', value: kw(total), color: 'var(--deye-solar-color)' }];
+    }
+
+    const memberRows = members.map((member, layerIndex) => {
+      const own = (layers[layerIndex]?.[index] ?? 0) - (layers[layerIndex - 1]?.[index] ?? 0);
+      const opacity = LAYER_OPACITY[Math.min(layerIndex, LAYER_OPACITY.length - 1)];
+
+      return {
+        label: member.name,
+        value: kw(own),
+        color: `color-mix(in srgb, var(--deye-solar-color) ${opacity}, transparent)`,
+      };
+    });
+
+    return [...memberRows, { label: 'Total', value: kw(total), color: 'var(--deye-solar-color)' }];
   }
 
   private renderStrings(

@@ -256,6 +256,78 @@ export const popupStyles = css`
     font-size: 10px;
   }
 
+  .chart-frame {
+    position: relative;
+    cursor: crosshair;
+    touch-action: pan-y;
+  }
+
+  .crosshair {
+    pointer-events: none;
+  }
+
+  .crosshair line {
+    stroke: color-mix(in srgb, var(--primary-text-color) 55%, transparent);
+    stroke-dasharray: 3 3;
+    stroke-width: 1;
+  }
+
+  .crosshair circle {
+    stroke: var(--ha-card-background, var(--card-background-color));
+    stroke-width: 2;
+  }
+
+  .bars.hovering rect:not(.active) {
+    opacity: 0.4;
+  }
+
+  .chart-tip {
+    position: absolute;
+    top: 12px;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 112px;
+    padding: 6px 10px;
+    border: 1px solid var(--deye-outline);
+    border-radius: 8px;
+    background: var(--deye-surface-solid);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);
+    font-size: 12px;
+    line-height: 16px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+
+  .chart-tip-time {
+    color: var(--deye-muted);
+  }
+
+  .chart-tip-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .chart-tip-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+  }
+
+  .chart-tip-label {
+    flex: 1;
+    color: var(--deye-muted);
+  }
+
+  .chart-tip-value {
+    color: var(--deye-text);
+    font-weight: 500;
+  }
+
   .chart-axis {
     position: relative;
     height: 14px;

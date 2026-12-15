@@ -1,4 +1,12 @@
-import { html, LitElement, nothing, svg, type PropertyValues, type TemplateResult } from 'lit';
+import {
+  html,
+  LitElement,
+  nothing,
+  svg,
+  type PropertyValues,
+  type SVGTemplateResult,
+  type TemplateResult,
+} from 'lit';
 import { property, state } from 'lit/decorators.js';
 import { styleMap } from 'lit/directives/style-map.js';
 
@@ -26,7 +34,16 @@ import {
   type FormatLocale,
 } from '../utils/format';
 import { areaPath, seriesToPoints, smoothPath } from '../utils/svg';
-import { MS_PER_HOUR, type TimeWindow } from '../utils/time';
+import { MS_PER_HOUR, timeAt, type TimeWindow } from '../utils/time';
+import {
+  ChartHoverController,
+  chartTip,
+  crosshair,
+  hoverHit,
+  tipTime,
+  type HoverHit,
+  type TipRow,
+} from './crosshair';
 import {
   axisTicks,
   chartStatus,
@@ -71,6 +88,7 @@ const BAR_ZERO = 24;
 const BAR_SPAN = 22;
 const BAR_WIDTH = 7;
 const MIN_BAR_SCALE_KW = 1;
+const HOURS_PER_DAY = 24;
 
 function socY(soc: number): number {
   return SOC_BASE - (Math.min(100, Math.max(0, soc)) / 100) * (SOC_BASE - SOC_TOP);
@@ -106,6 +124,71 @@ function meanSeries(series: readonly Series[]): Series {
   );
 }
 
+function barAt(power: Series, ratio: number | undefined): number | undefined {
+  if (ratio === undefined || power.length === 0) {
+    return undefined;
+  }
+
+  return Math.min(power.length - 1, Math.floor(ratio * power.length));
+}
+
+function powerTipRow(value: number, locale: FormatLocale): TipRow {
+  const amount = `${formatNumber(Math.abs(value), 2, locale)} kW`;
+
+  if (value < 0) {
+    return { label: 'Charge', value: amount, color: 'var(--deye-battery-color)' };
+  }
+
+  if (value > 0) {
+    return { label: 'Discharge', value: amount, color: 'var(--deye-discharge-color)' };
+  }
+
+  return { label: 'Idle', value: amount, color: 'var(--deye-muted)' };
+}
+
+function tipRows(
+  soc: Series,
+  socHit: HoverHit | undefined,
+  power: Series,
+  barIndex: number | undefined,
+  locale: FormatLocale,
+): TipRow[] {
+  const socValue = socHit ? soc[socHit.index] : undefined;
+  const powerValue = barIndex === undefined ? undefined : power[barIndex];
+  const rows: TipRow[] = [];
+
+  if (socValue !== undefined) {
+    rows.push({
+      label: 'SOC',
+      value: `${formatNumber(socValue, 0, locale)} %`,
+      color: 'var(--deye-battery-color)',
+    });
+  }
+
+  if (powerValue !== undefined) {
+    rows.push(powerTipRow(powerValue, locale));
+  }
+
+  return rows;
+}
+
+function barCrosshair(
+  x: number,
+  value: number | undefined,
+  barEnd: (value: number) => number,
+): SVGTemplateResult {
+  if (!value) {
+    return svg`<g class="crosshair"><line x1=${x} y1="0" x2=${x} y2=${BAR_HEIGHT}></line></g>`;
+  }
+
+  const y = barEnd(value);
+
+  return svg`<g class="crosshair">
+    <line x1=${x} y1="0" x2=${x} y2=${BAR_HEIGHT}></line>
+    <line x1="0" y1=${y} x2=${x} y2=${y}></line>
+  </g>`;
+}
+
 export class DeyeBatteryPopupBody extends LitElement {
   static override styles = [themeTokens, cardStyles, popupStyles];
 
@@ -121,6 +204,7 @@ export class DeyeBatteryPopupBody extends LitElement {
 
   @state() private accessor isLoading = true;
 
+  private readonly hover = new ChartHoverController(this);
   private loadedKey = '';
 
   protected override willUpdate(changed: PropertyValues): void {
@@ -159,6 +243,7 @@ export class DeyeBatteryPopupBody extends LitElement {
           <h3>History</h3>
           ${rangeToggle(RANGES, this.range, (range) => {
             this.range = range;
+            this.hover.reset();
           })}
         </div>
         ${this.renderCharts(battery, locale)}
@@ -259,44 +344,65 @@ export class DeyeBatteryPopupBody extends LitElement {
     const points = seriesToPoints(soc, (index) => (index / soc.length) * WIDTH, socY);
     const live = battery.soc;
     const linePoints = live === undefined ? points : [...points, [WIDTH, socY(live)] as const];
+    const socHit = hoverHit(soc, this.hover.ratio, WIDTH, socY);
+    const hoverRatio = socHit ? socHit.point.x / WIDTH : this.hover.ratio;
+    const barIndex = barAt(power, hoverRatio);
 
-    return html`<svg
-        class="chart"
-        viewBox="0 0 ${WIDTH} ${SOC_HEIGHT}"
-        role="img"
-        aria-label="State of charge"
+    return html`<div
+        class="chart-frame"
+        @pointermove=${this.hover.move}
+        @pointerdown=${this.hover.move}
+        @pointerleave=${this.hover.leave}
       >
-        <line class="grid-line" x1="0" y1=${socY(100)} x2=${WIDTH} y2=${socY(100)}></line>
-        <line class="grid-line" x1="0" y1=${socY(50)} x2=${WIDTH} y2=${socY(50)}></line>
-        <line class="base-line" x1="0" y1=${SOC_BASE} x2=${WIDTH} y2=${SOC_BASE}></line>
-        ${ticks.map(
-          (tick) =>
-            svg`<line class="tick-line" x1=${tick.x * WIDTH} y1=${SOC_TOP} x2=${tick.x * WIDTH} y2=${SOC_BASE}></line>`,
-        )}
-        ${this.renderThreshold(battery.thresholds.hasLow, battery.thresholds.low, 'Low', 'warning')}
-        ${this.renderThreshold(battery.thresholds.hasShutdown, battery.thresholds.shutdown, 'Shutdown', 'error')}
-        <path
-          d=${areaPath(linePoints, SOC_BASE, SOC_TOP)}
-          style="fill: color-mix(in srgb, var(--deye-battery-color) 14%, transparent)"
-        ></path>
-        <path
-          d=${smoothPath(linePoints, SOC_TOP, SOC_BASE)}
-          fill="none"
-          stroke-width="2"
-          stroke-linejoin="round"
-          stroke-linecap="round"
-          style="stroke: var(--deye-battery-color)"
-        ></path>
+        <svg
+          class="chart"
+          viewBox="0 0 ${WIDTH} ${SOC_HEIGHT}"
+          role="img"
+          aria-label="State of charge"
+        >
+          <line class="grid-line" x1="0" y1=${socY(100)} x2=${WIDTH} y2=${socY(100)}></line>
+          <line class="grid-line" x1="0" y1=${socY(50)} x2=${WIDTH} y2=${socY(50)}></line>
+          <line class="base-line" x1="0" y1=${SOC_BASE} x2=${WIDTH} y2=${SOC_BASE}></line>
+          ${ticks.map(
+            (tick) =>
+              svg`<line class="tick-line" x1=${tick.x * WIDTH} y1=${SOC_TOP} x2=${tick.x * WIDTH} y2=${SOC_BASE}></line>`,
+          )}
+          ${this.renderThreshold(battery.thresholds.hasLow, battery.thresholds.low, 'Low', 'warning')}
+          ${this.renderThreshold(battery.thresholds.hasShutdown, battery.thresholds.shutdown, 'Shutdown', 'error')}
+          <path
+            d=${areaPath(linePoints, SOC_BASE, SOC_TOP)}
+            style="fill: color-mix(in srgb, var(--deye-battery-color) 14%, transparent)"
+          ></path>
+          <path
+            d=${smoothPath(linePoints, SOC_TOP, SOC_BASE)}
+            fill="none"
+            stroke-width="2"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+            style="stroke: var(--deye-battery-color)"
+          ></path>
+          ${
+            live === undefined
+              ? nothing
+              : svg`<circle cx=${WIDTH} cy=${socY(live)} r="4.5" stroke-width="2.5" style="fill: var(--deye-battery-color); stroke: var(--ha-card-background, var(--card-background-color))"></circle>`
+          }
+          <text x="4" y=${socY(100) + 12}>100%</text>
+          <text x="4" y=${socY(50) + 12}>50%</text>
+          <text x="4" y=${SOC_BASE - 4}>0%</text>
+          ${socHit ? crosshair(socHit.point, { baseY: SOC_BASE, axisX: 0 }, 'var(--deye-battery-color)') : nothing}
+        </svg>
+        ${this.renderPowerBars(power, barIndex)}
         ${
-          live === undefined
+          hoverRatio === undefined
             ? nothing
-            : svg`<circle cx=${WIDTH} cy=${socY(live)} r="4.5" stroke-width="2.5" style="fill: var(--deye-battery-color); stroke: var(--ha-card-background, var(--card-background-color))"></circle>`
+            : chartTip(
+                hoverRatio,
+                tipTime(timeAt(window, hoverRatio), option.hours > HOURS_PER_DAY, locale),
+                tipRows(soc, socHit, power, barIndex, locale),
+              )
         }
-        <text x="4" y=${socY(100) + 12}>100%</text>
-        <text x="4" y=${socY(50) + 12}>50%</text>
-        <text x="4" y=${SOC_BASE - 4}>0%</text>
-      </svg>
-      ${this.renderPowerBars(power)} ${timeAxis(ticks, true)}
+      </div>
+      ${timeAxis(ticks, true)}
       <div class="section-head">
         <span class="legend"><span class="swatch stroke battery-fill"></span>SOC</span>
         <span class="legend"><span class="swatch battery-fill"></span>Charge</span>
@@ -321,29 +427,36 @@ export class DeyeBatteryPopupBody extends LitElement {
       <text x=${WIDTH - 6} y=${y - 4} text-anchor="end" style=${`fill: ${color}`}>${label} ${Math.round(value)}%</text>`;
   }
 
-  private renderPowerBars(power: Series): TemplateResult {
+  private renderPowerBars(power: Series, activeIndex: number | undefined): TemplateResult {
     const slot = WIDTH / Math.max(1, power.length);
     const scale = Math.max(MIN_BAR_SCALE_KW, ...power.map((value) => Math.abs(value ?? 0)));
+    const barEnd = (value: number): number =>
+      BAR_ZERO + Math.sign(value) * (Math.abs(value) / scale) * BAR_SPAN;
     const bars = power.map((value, index) => {
       if (value === undefined || value === 0) {
         return nothing;
       }
 
-      const height = (Math.abs(value) / scale) * BAR_SPAN;
+      const end = barEnd(value);
       const x = index * slot + (slot - BAR_WIDTH) / 2;
-      const isCharge = value < 0;
+      const kind = value < 0 ? 'charge' : 'discharge';
 
-      return svg`<rect x=${x} y=${isCharge ? BAR_ZERO - height : BAR_ZERO} width=${BAR_WIDTH} height=${height} rx="1" class=${isCharge ? 'charge' : 'discharge'}></rect>`;
+      return svg`<rect x=${x} y=${Math.min(end, BAR_ZERO)} width=${BAR_WIDTH} height=${Math.abs(end - BAR_ZERO)} rx="1" class=${index === activeIndex ? `${kind} active` : kind}></rect>`;
     });
 
     return html`<svg
-      class="chart bars"
+      class=${activeIndex === undefined ? 'chart bars' : 'chart bars hovering'}
       viewBox="0 0 ${WIDTH} ${BAR_HEIGHT}"
       role="img"
       aria-label="Battery power"
     >
       <line class="base-line" x1="0" y1=${BAR_ZERO} x2=${WIDTH} y2=${BAR_ZERO}></line>
       ${bars}
+      ${
+        activeIndex === undefined
+          ? nothing
+          : barCrosshair((activeIndex + 0.5) * slot, power[activeIndex], barEnd)
+      }
     </svg>`;
   }
 

@@ -171,6 +171,26 @@ export function seriesMax(series: readonly Series[]): number {
   );
 }
 
+export function nearestDefinedIndex(series: Series, ratio: number): number | undefined {
+  if (series.length === 0) {
+    return undefined;
+  }
+
+  const target = Math.min(series.length - 1, Math.max(0, Math.round(ratio * series.length)));
+
+  for (let offset = 0; offset < series.length; offset += 1) {
+    if (series[target - offset] !== undefined) {
+      return target - offset;
+    }
+
+    if (series[target + offset] !== undefined) {
+      return target + offset;
+    }
+  }
+
+  return undefined;
+}
+
 export function markSlots(
   states: readonly TimedState[],
   start: number,

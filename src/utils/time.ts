@@ -29,6 +29,10 @@ export function positionIn(window: TimeWindow, time: number): number {
   return Math.min(1, Math.max(0, ratio));
 }
 
+export function timeAt(window: TimeWindow, ratio: number): number {
+  return window.start + (window.end - window.start) * ratio;
+}
+
 export function localTicks(window: TimeWindow, stepHours: number): number[] {
   const ticks: number[] = [];
   const first = new Date(window.start);
